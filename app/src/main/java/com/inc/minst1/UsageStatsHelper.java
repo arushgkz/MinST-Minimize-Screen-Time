@@ -123,6 +123,7 @@ public class UsageStatsHelper {
         String foregroundApp = null;
         UsageEvents.Event event = new UsageEvents.Event();
         UsageEvents usageEvents = usm.queryEvents(time - 10000, time); // Check 10 seconds before
+        if (usageEvents == null) return null;
         while (usageEvents.hasNextEvent()) {
             usageEvents.getNextEvent(event);
             if (event.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
@@ -151,24 +152,32 @@ public class UsageStatsHelper {
         void onTimestampsReady(Map<String, Long> lastTimeUsedMap);
     }
 
+    private static final ExecutorService TIMESTAMPS_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Set<String> USER_FACING_PREINSTALLED_WHITELIST = new HashSet<>(java.util.Arrays.asList(
+            "com.google.android.youtube",
+            "com.google.android.gm",
+            "com.google.android.apps.maps",
+            "com.google.android.apps.photos",
+            "com.google.android.apps.messaging"
+    ));
+
     /**
      * A lightweight, asynchronous method to get only the last time each app was used.
      * Used by UsageStatsActivity to efficiently sort the list.
      */
     public static void getLastUsedTimestamps(Context context, long start, long end, TimestampsCallback callback) {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        Handler handler = new Handler(Looper.getMainLooper());
-
-        executor.execute(() -> {
-            UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
+        Context appContext = context.getApplicationContext();
+        TIMESTAMPS_EXECUTOR.execute(() -> {
+            UsageStatsManager usm = (UsageStatsManager) appContext.getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) {
-                handler.post(() -> callback.onTimestampsReady(new HashMap<>()));
+                MAIN_HANDLER.post(() -> callback.onTimestampsReady(new HashMap<>()));
                 return;
             }
 
             UsageEvents usageEvents = usm.queryEvents(start, end);
             if (usageEvents == null) {
-                handler.post(() -> callback.onTimestampsReady(new HashMap<>()));
+                MAIN_HANDLER.post(() -> callback.onTimestampsReady(new HashMap<>()));
                 return;
             }
 
@@ -180,7 +189,7 @@ public class UsageStatsHelper {
                     lastTimeUsedMap.put(event.getPackageName(), event.getTimeStamp());
                 }
             }
-            handler.post(() -> callback.onTimestampsReady(lastTimeUsedMap));
+            MAIN_HANDLER.post(() -> callback.onTimestampsReady(lastTimeUsedMap));
         });
     }
 
@@ -305,13 +314,7 @@ public class UsageStatsHelper {
             }
 
             // Whitelist user-facing preinstalled apps
-            Set<String> whitelist = new HashSet<>();
-            whitelist.add("com.google.android.youtube");
-            whitelist.add("com.google.android.gm");
-            whitelist.add("com.google.android.apps.maps");
-            whitelist.add("com.google.android.apps.photos");
-            whitelist.add("com.google.android.apps.messaging");
-            if (whitelist.contains(packageName)) {
+            if (USER_FACING_PREINSTALLED_WHITELIST.contains(packageName)) {
                 return false; // treat as normal app
             }
 

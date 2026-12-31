@@ -135,8 +135,9 @@ public class SetGoalsActivity extends AppCompatActivity {
         MaterialButton btnRemove = dialogView.findViewById(R.id.btnRemoveLimit);
         MaterialButton btnSet = dialogView.findViewById(R.id.btnSetLimit);
 
+        long safeCurrentUsage = (currentUsage != null) ? currentUsage : 0L;
         title.setText("Set Limit for " + appModel.appName);
-        usedTodayInfo.setText("Used today: " + UsageStatsHelper.formatTime(currentUsage));
+        usedTodayInfo.setText("Used today: " + UsageStatsHelper.formatTime(safeCurrentUsage));
 
         npHours.setMinValue(0);
         npHours.setMaxValue(23);
@@ -146,7 +147,7 @@ public class SetGoalsActivity extends AppCompatActivity {
         // This is the function that checks if the selected limit is valid
         NumberPicker.OnValueChangeListener valueChangeListener = (picker, oldVal, newVal) -> {
             long selectedLimitMillis = TimeUnit.HOURS.toMillis(npHours.getValue()) + TimeUnit.MINUTES.toMillis(npMinutes.getValue());
-            if (selectedLimitMillis > 0 && currentUsage > selectedLimitMillis) {
+            if (selectedLimitMillis > 0 && safeCurrentUsage > selectedLimitMillis) {
                 limitWarning.setVisibility(View.VISIBLE);
             } else {
                 limitWarning.setVisibility(View.GONE);
@@ -183,7 +184,6 @@ public class SetGoalsActivity extends AppCompatActivity {
     }
 
     private void saveGoal(String packageName, long goalMillis) {
-        // This method is already correct. No changes were needed here.
         executorService.execute(() -> {
             long startOfToday = UsageStatsHelper.getStartOfDayInMillis();
             long now = System.currentTimeMillis();
@@ -198,7 +198,11 @@ public class SetGoalsActivity extends AppCompatActivity {
             sharedPrefs.edit().putStringSet("goal_notified_" + todayDate, currentNotified).apply();
 
             refreshGoalData(this.dailyUsageMap);
-            runOnUiThread(() -> Toast.makeText(this, "Limit updated!", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(this, "Limit updated!", Toast.LENGTH_SHORT).show();
+                }
+            });
         });
     }
 
@@ -206,16 +210,24 @@ public class SetGoalsActivity extends AppCompatActivity {
         executorService.execute(() -> {
             database.goalDao().removeGoal(packageName);
 
-            // THIS IS THE FIX: Clear the "notified" status when a limit is removed.
             String todayDate = getTodayDateString();
             Set<String> currentNotified = new HashSet<>(sharedPrefs.getStringSet("goal_notified_" + todayDate, new HashSet<>()));
             currentNotified.remove(packageName);
             sharedPrefs.edit().putStringSet("goal_notified_" + todayDate, currentNotified).apply();
-            // --- End of fix ---
 
             refreshGoalData(this.dailyUsageMap);
-            runOnUiThread(() -> Toast.makeText(this, "Limit removed!", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(this, "Limit removed!", Toast.LENGTH_SHORT).show();
+                }
+            });
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executorService.shutdownNow();
     }
 
     private String getTodayDateString() {

@@ -358,6 +358,8 @@ public class TrackingService extends Service {
     private SharedPreferences sharedPrefs;
     private SharedPreferences appPrefs;
     private ScreenStateReceiver screenStateReceiver;
+    private boolean isReceiverRegistered = false;
+    private android.graphics.Bitmap cachedLargeIcon;
 
     // State Variables
     private boolean areRemindersActive = false; // Controls the overlay timer
@@ -386,6 +388,7 @@ public class TrackingService extends Service {
             appPrefs = getSharedPreferences("AppPreferences", MODE_PRIVATE);
             windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
             ignoredPackages = Prefs.getIgnoredPackages(this);
+            cachedLargeIcon = BitmapFactory.decodeResource(getResources(), R.drawable.logo_transparent);
 
             // Load the last known state of the reminders
             areRemindersActive = appPrefs.getBoolean("isReminderActive", false);
@@ -393,10 +396,10 @@ public class TrackingService extends Service {
 
             screenStateReceiver = new ScreenStateReceiver();
             IntentFilter filter = new IntentFilter();
-            //filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_USER_PRESENT);
             registerReceiver(screenStateReceiver, filter);
+            isReceiverRegistered = true;
             Log.d(LOG_TAG, "Screen State Receiver registered successfully.");
 
         } catch (Exception e) {
@@ -407,7 +410,13 @@ public class TrackingService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(FOREGROUND_ID, createServiceNotification());
+        try {
+            ServiceCompat.startForeground(this, FOREGROUND_ID, createServiceNotification(), getForegroundServiceTypeConstant());
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Failed to enter foreground state (Android 14+ / HyperOS restriction).", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
 
         // Load the latest state from preferences every time a command is received
         loadStateFromPrefs();
@@ -427,13 +436,19 @@ public class TrackingService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        Log.e(LOG_TAG, "Task was removed by user. Scheduling restart...");
-        Intent restartServiceIntent = new Intent(getApplicationContext(), this.getClass());
-        restartServiceIntent.setPackage(getPackageName());
-        PendingIntent restartServicePendingIntent = PendingIntent.getService(
-                getApplicationContext(), 1, restartServiceIntent,
-                PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
-        getSystemService(AlarmManager.class).set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 2000, restartServicePendingIntent);
+        Log.w(LOG_TAG, "Task was removed by user. Scheduling watchdog check...");
+        saveStateToPrefs();
+        // Use WorkManager instead of PendingIntent.getService() which throws
+        // ForegroundServiceStartNotAllowedException on Android 12+ / HyperOS.
+        try {
+            androidx.work.OneTimeWorkRequest restartCheck =
+                    new androidx.work.OneTimeWorkRequest.Builder(TrackingWorker.class)
+                            .setInitialDelay(5, TimeUnit.SECONDS)
+                            .build();
+            androidx.work.WorkManager.getInstance(getApplicationContext()).enqueue(restartCheck);
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Failed to enqueue watchdog restart check.", e);
+        }
         super.onTaskRemoved(rootIntent);
     }
 
@@ -617,8 +632,9 @@ public class TrackingService extends Service {
 
         ibSnooze.setOnClickListener(v -> {
             Toast.makeText(this, "Reminder snoozed!", Toast.LENGTH_SHORT).show();
-            removeOverlay();
+            removeOverlay(false);
             // Reschedule the main loop to start again after the snooze duration
+            handler.removeCallbacks(checkRunnable);
             handler.postDelayed(checkRunnable, Prefs.getSnooze(getApplicationContext()));
         });
 
@@ -628,7 +644,9 @@ public class TrackingService extends Service {
             windowManager.addView(overlayView, params);
             startCountdown(progress, 30_000L); // 30-second countdown for the popup
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(LOG_TAG, "Failed to display overlay (check MIUI pop-up/overlay permission).", e);
+            overlayView = null;
+            startCheckLoop();
         }
     }
 
@@ -649,6 +667,10 @@ public class TrackingService extends Service {
     }
 
     private void removeOverlay() {
+        removeOverlay(true);
+    }
+
+    private void removeOverlay(boolean restartLoop) {
         if (overlayCountdown != null) {
             overlayCountdown.cancel();
             overlayCountdown = null;
@@ -659,12 +681,12 @@ public class TrackingService extends Service {
             } catch (Exception ignored) {}
             overlayView = null;
         }
-        // --- THIS IS THE FINAL FIX ---
         // Reset the timestamp to ensure the next time calculation starts fresh from zero.
         lastCheckTimestamp = 0L;
 
-        // After removing, restart the main check loop immediately.
-        startCheckLoop();
+        if (restartLoop) {
+            startCheckLoop();
+        }
     }
 
     private void runFullNotificationChecks() {
@@ -814,7 +836,7 @@ public class TrackingService extends Service {
                 .setContentTitle(title)
                 .setContentText(content)
                 .setSmallIcon(R.drawable.ic_notification_logo)
-                .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.logo_transparent))
+                .setLargeIcon(cachedLargeIcon)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true); // Prevents the notification from making a sound every time it updates
@@ -830,7 +852,11 @@ public class TrackingService extends Service {
         Notification notification = builder.build();
 
         // 4. Show the updated notification
-        ServiceCompat.startForeground(this, FOREGROUND_ID, notification, getForegroundServiceTypeConstant());
+        try {
+            ServiceCompat.startForeground(this, FOREGROUND_ID, notification, getForegroundServiceTypeConstant());
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Failed to update foreground notification.", e);
+        }
     }
 
     // This method is now a simple fallback for the initial startForeground call
@@ -839,7 +865,7 @@ public class TrackingService extends Service {
                 .setContentTitle("MinST")
                 .setContentText("Initializing service...")
                 .setSmallIcon(R.drawable.ic_notification_logo)
-                .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.logo_transparent))
+                .setLargeIcon(cachedLargeIcon)
                 .build();
     }
 
@@ -854,13 +880,22 @@ public class TrackingService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (handler != null) {
-            unregisterReceiver(screenStateReceiver);
-            handler.removeCallbacks(checkRunnable);
+        if (isReceiverRegistered && screenStateReceiver != null) {
+            try {
+                unregisterReceiver(screenStateReceiver);
+            } catch (IllegalArgumentException ignored) {}
+            isReceiverRegistered = false;
+        }
+        handler.removeCallbacks(checkRunnable);
+        if (overlayCountdown != null) {
+            overlayCountdown.cancel();
+            overlayCountdown = null;
         }
         if (overlayView != null) {
             try { windowManager.removeView(overlayView); } catch (Exception ignored) {}
+            overlayView = null;
         }
+        executor.shutdownNow();
         Log.d(LOG_TAG, "Unified Service Destroyed.");
     }
 

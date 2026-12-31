@@ -919,6 +919,82 @@ MinST collects **only** the following data, stored **locally** on your device:
 
 <br/><br/>
 
+<a name="fork-fixes-and-optimizations"></a>
+<!---------------------------------------------------------------------------->
+<!--  FORK FIXES & REDMI K50i OPTIMIZATIONS                                  -->
+<!---------------------------------------------------------------------------->
+
+## 🔧 Fork Audit, Bug Fixes & Redmi K50i Optimizations
+
+This fork (`arushgkz/MinST-Minimize-Screen-Time`) was audited for malware/security issues, hardened for Android 14+ / HyperOS, and optimized for the **Redmi K50i** (MIUI/HyperOS, MediaTek Dimensity 8100, 144Hz LCD).
+
+### 🛡️ Security & Malware Audit
+- **Result: Clean.** No malware, spyware, or telemetry was found.
+- **Zero network permissions:** `AndroidManifest.xml` does not request `INTERNET` or `ACCESS_NETWORK_STATE`.
+- **Clean codebase:** No reflection, dynamic code loading (`DexClassLoader`), shell execution, crypto/obfuscation, SMS/contacts/location/camera/mic access, `WebView`, or third-party analytics SDKs.
+- **Permission cleanup:** Removed the unusable privileged `START_FOREGROUND_SERVICES_FROM_BACKGROUND` permission from `app/src/main/AndroidManifest.xml`.
+
+### 🐛 Bug Fixes (What Was Fixed & How)
+
+| File | Issue | Fix Applied |
+|:---|:---|:---|
+| `TrackingService.java` | `startForeground()` lacked the foreground service type required on Android 14+ (API 34+) | Switched to `ServiceCompat.startForeground(...)` with `FOREGROUND_SERVICE_TYPE_HEALTH` wrapped in `try-catch`. |
+| `TrackingService.java` | `onTaskRemoved()` used `AlarmManager` + `PendingIntent.getService()`, which throws `ForegroundServiceStartNotAllowedException` on Android 12+ | Replaced with a delayed `WorkManager` watchdog check (`TrackingWorker`). |
+| `TrackingService.java` | Tapping **Snooze** called `removeOverlay()` which immediately restarted the check loop before the snooze delay | Added `removeOverlay(boolean restartLoop)` and cleared pending callbacks before scheduling snooze. |
+| `TrackingService.java` | `overlayView` stayed non-null if `addView()` failed, permanently pausing the timer; `executor` was never shut down; `unregisterReceiver()` wasn't guarded | Reset `overlayView = null` on failure, tracked `isReceiverRegistered`, cancelled `overlayCountdown`, and called `executor.shutdownNow()` in `onDestroy()`. |
+| `BootCompletedReceiver.java` | Uncaught `startForegroundService()` crash on Android 12+/HyperOS boot; unchecked `ActivityManager` / `intent` | Added `try-catch` and null checks. |
+| `UsageStatsHelper.java` | Missing null check in `getAppInForeground()`; leaked a new `ExecutorService` thread every 5s in `getLastUsedTimestamps()`; allocated a new `HashSet` per call in `isSystemApp()` | Added null check, reused a shared static `TIMESTAMPS_EXECUTOR`, and promoted `USER_FACING_PREINSTALLED_WHITELIST` to a `static final Set`. |
+| `AppDetailActivity.java` | Ran `UsageStatsHelper.getProcessedUsageStats()` on the UI thread; race condition mutating `allUsageData` from background thread; unguarded UI callbacks & leaked executor | Moved stats queries to background thread, swapped a local `newAllUsageData` list on the main thread, guarded with `isFinishing() || isDestroyed()`, and shut down `executorService` in `onDestroy()`. |
+| `AppUsageCache.java` | Non-volatile cached list/timestamp shared across threads | Marked `filteredList` and `lastUpdatedTimestamp` as `volatile`. |
+| `SetGoalsActivity.java` | Possible NPE on `currentUsage`; unguarded UI toasts; leaked executor | Added null-safe `safeCurrentUsage`, `isFinishing() || isDestroyed()` checks, and `executorService.shutdownNow()` in `onDestroy()`. |
+| `SettingsActivity.java` | `+/-` buttons jumped by `2` instead of `1`, preventing selection of odd values | Restored step size to `1`. |
+| `app/build.gradle` | Duplicate `material` (`1.5.0`, `1.10.0`) and `mpandroidchart` dependencies | Deduplicated dependencies to keep a single `libs.material` and `libs.mpandroidchart`. |
+
+### 📱 Redmi K50i Optimizations
+- **MIUI / HyperOS background helper (`MiuiHelper.java`):** Detects Xiaomi/Redmi/POCO devices and safely opens:
+  - **Autostart** management (`AutoStartManagementActivity`)
+  - **Battery Saver → No restrictions** (`HiddenAppsConfigActivity`)
+  - **Other Permissions** (`PermissionsEditorActivity`) for **"Display pop-up windows while running in the background"** (required for break reminder overlays on HyperOS/MIUI)
+- **One-time setup dialog (`MainActivity.java`):** Prompts Redmi/HyperOS users once with direct buttons to those three settings, and wraps `startForegroundService()` calls in `try-catch`.
+- **144Hz smooth scrolling (`AppUsageAdapter.java`):** Added an in-memory `LruCache` (100 entries) and asynchronous background icon loading with tag checks (replacing synchronous icon decoding inside `onBindViewHolder()`), and migrated to `getBindingAdapterPosition()`.
+- **Lower overhead (`TrackingService.java`):** Cached the notification large icon bitmap once in `onCreate()` instead of decoding on every notification update.
+
+---
+
+<a name="release-signing"></a>
+### 🔐 How to Upload Your Signing Key & Build a Release APK
+
+**Never commit `.jks` / `.keystore` files or passwords directly to git** (even dummy keys — it's good habit and keeps the repo clean). Instead, `app/build.gradle` reads signing credentials from environment variables and `.github/workflows/android-release.yml` builds the signed APK in GitHub Actions:
+
+1. **Base64-encode your keystore file locally:**
+   - **Linux / macOS:**
+     ```bash
+     base64 -w 0 your-release-key.jks
+     ```
+   - **Windows (PowerShell):**
+     ```powershell
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes("your-release-key.jks")) | Set-Clipboard
+     ```
+2. **Add GitHub Repository Secrets:**
+   Go to your fork on GitHub → **Settings → Secrets and variables → Actions → New repository secret**, and add:
+   - `KEYSTORE_BASE64` — the base64 string from step 1
+   - `KEYSTORE_PASSWORD` — your keystore password
+   - `KEY_ALIAS` — your key alias inside the keystore
+   - `KEY_PASSWORD` — your key password
+3. **Run the build:**
+   Go to the **Actions** tab → **Build Release APK** → **Run workflow** (or push to `master`). When it finishes, download the signed APK from the **Artifacts** section (`MinST-release-apk`).
+
+To build a signed release APK **locally** instead:
+```bash
+KEYSTORE_FILE=/path/to/your-release-key.jks \
+KEYSTORE_PASSWORD=your_keystore_password \
+KEY_ALIAS=your_key_alias \
+KEY_PASSWORD=your_key_password \
+bash ./gradlew assembleRelease
+```
+
+<br/><br/>
+
 <a name="roadmap"></a>
 <!---------------------------------------------------------------------------->
 <!--  ROADMAP                                                                -->

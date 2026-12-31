@@ -62,17 +62,17 @@ public class SettingsActivity extends AppCompatActivity {
     private void setupListeners() {
         btnBack.setOnClickListener(v -> finish());
 
-        // Listeners for hours (now jumps by 2)
-        btnHoursPlus.setOnClickListener(v -> updateValue(tvHours, 2, 0, 5, "h"));      // Changed from 1 to 2
-        btnHoursMinus.setOnClickListener(v -> updateValue(tvHours, -2, 0, 5, "h"));     // Changed from -1 to -2
+        // Listeners for hours
+        btnHoursPlus.setOnClickListener(v -> updateValue(tvHours, 1, 0, 5, "h"));
+        btnHoursMinus.setOnClickListener(v -> updateValue(tvHours, -1, 0, 5, "h"));
 
-        // Listeners for minutes (now jumps by 2)
-        btnMinutesPlus.setOnClickListener(v -> updateValue(tvMinutes, 2, 0, 59, "m"));  // Changed from 1 to 2
-        btnMinutesMinus.setOnClickListener(v -> updateValue(tvMinutes, -2, 0, 59, "m")); // Changed from -1 to -2
+        // Listeners for minutes
+        btnMinutesPlus.setOnClickListener(v -> updateValue(tvMinutes, 1, 0, 59, "m"));
+        btnMinutesMinus.setOnClickListener(v -> updateValue(tvMinutes, -1, 0, 59, "m"));
 
-        // Listeners for snooze (now jumps by 2)
-        btnSnoozePlus.setOnClickListener(v -> updateValue(tvSnooze, 2, 1, 60, " min")); // Changed from 1 to 2
-        btnSnoozeMinus.setOnClickListener(v -> updateValue(tvSnooze, -2, 1, 60, " min"));// Changed from -1 to -2
+        // Listeners for snooze
+        btnSnoozePlus.setOnClickListener(v -> updateValue(tvSnooze, 1, 1, 60, " min"));
+        btnSnoozeMinus.setOnClickListener(v -> updateValue(tvSnooze, -1, 1, 60, " min"));
 
         // --- (The rest of the listeners are unchanged) ---
         btnPreset20.setOnClickListener(v -> setPreset(0, 20));

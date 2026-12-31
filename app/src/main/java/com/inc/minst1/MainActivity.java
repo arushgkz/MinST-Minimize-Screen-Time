@@ -498,48 +498,55 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // THIS IS THE NEW, SMARTER METHOD
     private void checkBatteryOptimizationPermission() {
         boolean hasAskedBefore = appPrefs.getBoolean("has_asked_battery_exemption", false);
+        if (hasAskedBefore) return;
+
+        if (MiuiHelper.isXiaomiDevice()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Optimize for Redmi / HyperOS")
+                    .setMessage("MIUI/HyperOS aggressively stops background apps on Redmi K50i. For reliable break reminders and limits:\n\n" +
+                            "1. Enable 'Autostart'\n" +
+                            "2. Set Battery saver to 'No restrictions'\n" +
+                            "3. Enable 'Display pop-up windows while running in the background'")
+                    .setPositiveButton("Autostart", (dialog, which) -> MiuiHelper.openAutoStartSettings(this))
+                    .setNeutralButton("Battery Saver", (dialog, which) -> MiuiHelper.openBatterySaverSettings(this))
+                    .setNegativeButton("Pop-up Perms", (dialog, which) -> MiuiHelper.openMiuiOtherPermissions(this))
+                    .setOnDismissListener(dialog ->
+                            appPrefs.edit().putBoolean("has_asked_battery_exemption", true).apply())
+                    .show();
+            return;
+        }
+
         String packageName = getPackageName();
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
 
         // We only show this one time, after primary permissions are granted.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !hasAskedBefore) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             // Check if the app is already unrestricted. If so, we don't need to ask.
             if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
 
                 new AlertDialog.Builder(this)
                         .setTitle("Enable Reliable Alerts (Important)")
-                        // UPDATED: The message is now a clear, step-by-step guide.
                         .setMessage("To ensure MinST's alerts are always delivered on time, please follow these steps:\n\n1. Tap 'Open Settings' below.\n2. Find and tap on 'MinST' in the app list.\n3. Tap 'Battery'.\n4. Select 'Unrestricted'.")
                         .setPositiveButton("Open Settings", (dialog, which) -> {
-                            // UPDATED: This is a safe, standard Intent that violates no policies.
-                            // It opens the list of all installed applications.
                             Intent intent = new Intent(Settings.ACTION_APPLICATION_SETTINGS);
                             startActivity(intent);
                         })
-                        .setOnDismissListener(dialog -> {
-                            // We mark that we've asked so we don't annoy the user again.
-                            appPrefs.edit().putBoolean("has_asked_battery_exemption", true).apply();
-                        })
+                        .setOnDismissListener(dialog ->
+                                appPrefs.edit().putBoolean("has_asked_battery_exemption", true).apply())
                         .show();
             }
         }
     }
 
-    // THIS IS THE DEFINITIVE FIX:
-    // This method handles the startup logic perfectly.
     private void performInitialSetup() {
         boolean isSetupComplete = appPrefs.getBoolean(PREF_KEY_SETUP_COMPLETE, false);
 
         if (!isSetupComplete) {
             Log.d("MainActivity", "--- Performing First-Time Setup ---");
 
-            // --- THIS IS THE CORRECTED LOGIC ---
-
             // 1. Schedule all background workers FIRST.
-            //    This ensures they are queued up and ready to go.
             scheduleDailyDataSave();
             triggerInitialDataImport();
 
@@ -553,22 +560,27 @@ public class MainActivity extends AppCompatActivity {
             Log.d("MainActivity", "All background workers scheduled successfully.");
 
             // 2. Start the TrackingService LAST.
-            // Start the service ONCE in its default background state
-            Intent serviceIntent = new Intent(this, TrackingService.class);
-            ContextCompat.startForegroundService(this, serviceIntent);
-            Log.d("MainActivity", "Unified TrackingService started for the first time.");
+            try {
+                Intent serviceIntent = new Intent(this, TrackingService.class);
+                ContextCompat.startForegroundService(this, serviceIntent);
+                Log.d("MainActivity", "Unified TrackingService started for the first time.");
+            } catch (Exception e) {
+                Log.e("MainActivity", "Failed to start TrackingService during setup.", e);
+            }
 
             appPrefs.edit().putBoolean(PREF_KEY_SETUP_COMPLETE, true).apply();
 
         } else {
             Log.d("MainActivity", "Setup already complete. Ensuring TrackingService is running.");
             if (!isServiceRunning(TrackingService.class)) {
-                // This ensures the service restarts if it was killed by the system
-                Intent serviceIntent = new Intent(this, TrackingService.class);
-                ContextCompat.startForegroundService(this, serviceIntent);
-                Log.d("MainActivity", "TrackingService was not running, now restarted.");
-            }
-            else{
+                try {
+                    Intent serviceIntent = new Intent(this, TrackingService.class);
+                    ContextCompat.startForegroundService(this, serviceIntent);
+                    Log.d("MainActivity", "TrackingService was not running, now restarted.");
+                } catch (Exception e) {
+                    Log.e("MainActivity", "Failed to restart TrackingService.", e);
+                }
+            } else {
                 Log.d("MainActivity", "TrackingService is already running.");
             }
         }
@@ -696,7 +708,12 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Break reminders stopped", Toast.LENGTH_SHORT).show();
         }
 
-        ContextCompat.startForegroundService(this, intent);
+        try {
+            ContextCompat.startForegroundService(this, intent);
+        } catch (Exception e) {
+            Log.e("MainActivity", "Failed to toggle TrackingService reminder mode.", e);
+            Toast.makeText(this, "Could not start service. Check battery/autostart settings.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void applyGradientToTitle() {

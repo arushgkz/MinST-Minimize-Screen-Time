@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit;
 public class AppUsageCache {
 
     private static volatile AppUsageCache INSTANCE;
-    private List<AppUsageModel> filteredList = new ArrayList<>();
-    private long lastUpdatedTimestamp = 0;
+    private volatile List<AppUsageModel> filteredList = new ArrayList<>();
+    private volatile long lastUpdatedTimestamp = 0;
 
     private static final long CACHE_VALIDITY_MS = TimeUnit.SECONDS.toMillis(30); // Cache is valid for 30 seconds
     private final ExecutorService executor = Executors.newSingleThreadExecutor();

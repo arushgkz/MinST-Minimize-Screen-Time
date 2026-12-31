@@ -14,13 +14,22 @@ import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 import com.google.android.material.card.MaterialCardView;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class AppUsageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final int VIEW_TYPE_HEADER = 0;
     private static final int VIEW_TYPE_APP = 1;
     private static final int VIEW_TYPE_DIVIDER = 2;
+
+    private static final ExecutorService ICON_EXECUTOR = Executors.newFixedThreadPool(2);
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final LruCache<String, Drawable> ICON_CACHE = new LruCache<>(100);
 
     private final Context ctx;
     private List<Object> list;
@@ -82,24 +91,39 @@ public class AppUsageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
             appHolder.tvName.setText(m.getName());
             appHolder.tvUsage.setText(UsageStatsHelper.formatTime(m.getMs()));
 
-            // --- THIS IS THE FIX ---
-            // Load the icon dynamically here instead of relying on the model.
-            try {
-                Drawable icon = ctx.getPackageManager().getApplicationIcon(m.getPkg());
-                appHolder.ivIcon.setImageDrawable(icon);
-            } catch (PackageManager.NameNotFoundException e) {
-                // Set a fallback icon if the app's icon can't be found
+            // Load app icons from cache or asynchronously off the main thread for smooth 144Hz scrolling
+            String pkg = m.getPkg();
+            appHolder.ivIcon.setTag(pkg);
+            Drawable cachedIcon = ICON_CACHE.get(pkg);
+            if (cachedIcon != null) {
+                appHolder.ivIcon.setImageDrawable(cachedIcon);
+            } else {
                 appHolder.ivIcon.setImageResource(R.mipmap.ic_launcher);
+                Context appContext = ctx.getApplicationContext();
+                ICON_EXECUTOR.execute(() -> {
+                    Drawable loaded;
+                    try {
+                        loaded = appContext.getPackageManager().getApplicationIcon(pkg);
+                        ICON_CACHE.put(pkg, loaded);
+                    } catch (PackageManager.NameNotFoundException e) {
+                        loaded = ContextCompat.getDrawable(appContext, R.mipmap.ic_launcher);
+                    }
+                    Drawable finalIcon = loaded;
+                    MAIN_HANDLER.post(() -> {
+                        if (pkg.equals(appHolder.ivIcon.getTag()) && finalIcon != null) {
+                            appHolder.ivIcon.setImageDrawable(finalIcon);
+                        }
+                    });
+                });
             }
-            // --- End of Fix ---
 
             appHolder.itemView.setOnClickListener(v -> {
-                int pos = appHolder.getAdapterPosition();
+                int pos = appHolder.getBindingAdapterPosition();
                 if (pos != RecyclerView.NO_POSITION) clicks.onAppClick(m, pos);
             });
 
             appHolder.btnMoreOptions.setOnClickListener(v -> {
-                int pos = appHolder.getAdapterPosition();
+                int pos = appHolder.getBindingAdapterPosition();
                 if (pos != RecyclerView.NO_POSITION) {
                     clicks.onMoreClick(m, appHolder.btnMoreOptions);
                 }

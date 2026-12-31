@@ -146,11 +146,17 @@ public class AppDetailActivity extends AppCompatActivity {
         // This starts the background thread for ALL loading work.
         executorService.execute(() -> {
 
+            // Compute live today stats on the background thread (never on the UI thread)
+            ProcessedUsageStats todayStatsPass1 = UsageStatsHelper.getProcessedUsageStats(
+                    this, UsageStatsHelper.getStartOfDayInMillis(), System.currentTimeMillis()
+            ).get(packageName);
+            if (todayStatsPass1 == null) todayStatsPass1 = new ProcessedUsageStats();
+            final long finalAppOpens = todayStatsPass1.launchCount;
+            final long finalLastUsed = todayStatsPass1.lastTimeUsed;
+
             // --- PASS 1 (INSTANT DATA) ---
-            // We ask the cache for the fast data first. The result will come back on the main thread.
             AppUsageCache.getInstance().getFilteredList(this, passedAppList -> {
-                // This block runs on the MAIN THREAD.
-                // We only do quick calculations and UI updates here.
+                if (isFinishing() || isDestroyed()) return;
 
                 int rank = -1;
                 long todayUsageFromList = 0;
@@ -166,17 +172,8 @@ public class AppDetailActivity extends AppCompatActivity {
                 final String finalUsageRank = (rank != -1) ? "#" + rank : "N/A";
                 final int finalTotalAppsUsed = (passedAppList != null) ? passedAppList.size() : 0;
 
-                ProcessedUsageStats todayStatsLive = UsageStatsHelper.getProcessedUsageStats(
-                        this, UsageStatsHelper.getStartOfDayInMillis(), System.currentTimeMillis()
-                ).get(packageName);
-                if (todayStatsLive == null) todayStatsLive = new ProcessedUsageStats();
-
-                final long finalTodayUsage = todayUsageFromList;
-                final long finalAppOpens = todayStatsLive.launchCount;
-                final long finalLastUsed = todayStatsLive.lastTimeUsed;
-
                 // FIRST UI UPDATE
-                ((TextView) findViewById(R.id.tvTodayUsageDetail)).setText(UsageStatsHelper.formatTime(finalTodayUsage));
+                ((TextView) findViewById(R.id.tvTodayUsageDetail)).setText(UsageStatsHelper.formatTime(todayUsageFromList));
                 ((TextView) findViewById(R.id.tvAppOpens)).setText(String.valueOf(finalAppOpens));
                 ((TextView) findViewById(R.id.tvLastUsed)).setText(UsageStatsHelper.formatTimeAgo(finalLastUsed));
 
@@ -188,11 +185,8 @@ public class AppDetailActivity extends AppCompatActivity {
 
 
             // --- PASS 2 (HISTORICAL DATA) ---
-            // THIS IS THE FIX: This entire block now runs on the BACKGROUND THREAD,
-            // separate from the main thread callback above. This prevents the crash.
-
             AppDatabase database = AppDatabase.getDatabase(this);
-            allUsageData.clear();
+            List<Long> newAllUsageData = new ArrayList<>();
             List<DailyUsageEntity> historicalDataEntities = database.usageDao().getAllUsageForApp(packageName);
             // --- NEW: DEBUG LOGGING CODE ---
             Log.d("AppDetail_DB_Check", "--- Historical Data for " + packageName + " ---");
@@ -230,13 +224,13 @@ public class AppDetailActivity extends AppCompatActivity {
                 } else {
                     dailyTime = historicalUsageMap.getOrDefault(dateFormatter.format(calendar.getTime()), 0L);
                 }
-                allUsageData.add(dailyTime);
+                newAllUsageData.add(dailyTime);
             }
             long weeklyTotal = 0, busiestDayUsage = -1;
             int weeklyDaysWithUsage = 0;
             String busiestDayName = "N/A";
             SimpleDateFormat dayFormat = new SimpleDateFormat("EEEE", Locale.US);
-            List<Long> recent7Days = allUsageData.subList(Math.max(0, allUsageData.size() - 7), allUsageData.size());
+            List<Long> recent7Days = newAllUsageData.subList(Math.max(0, newAllUsageData.size() - 7), newAllUsageData.size());
             for (int i = 0; i < recent7Days.size(); i++) {
                 long usage = recent7Days.get(i);
                 if (usage > 0) { weeklyTotal += usage; weeklyDaysWithUsage++; }
@@ -248,35 +242,34 @@ public class AppDetailActivity extends AppCompatActivity {
                 }
             }
             long weeklyAvg = (weeklyDaysWithUsage > 0) ? weeklyTotal / weeklyDaysWithUsage : 0;
-            long todayUsageForTrend = allUsageData.isEmpty() ? 0 : allUsageData.get(allUsageData.size() - 1);
-            long yesterdayUsage = (allUsageData.size() >= 2) ? allUsageData.get(allUsageData.size() - 2) : 0;
+            long todayUsageForTrend = newAllUsageData.isEmpty() ? 0 : newAllUsageData.get(newAllUsageData.size() - 1);
+            long yesterdayUsage = (newAllUsageData.size() >= 2) ? newAllUsageData.get(newAllUsageData.size() - 2) : 0;
             long thisWeekTotal = 0, lastWeekTotal = 0;
-            for (int i = 0; i < allUsageData.size(); i++) {
-                if (i >= allUsageData.size() - 7) thisWeekTotal += allUsageData.get(i);
-                else if (i >= allUsageData.size() - 14) lastWeekTotal += allUsageData.get(i);
+            for (int i = 0; i < newAllUsageData.size(); i++) {
+                if (i >= newAllUsageData.size() - 7) thisWeekTotal += newAllUsageData.get(i);
+                else if (i >= newAllUsageData.size() - 14) lastWeekTotal += newAllUsageData.get(i);
             }
 
             // Calculate remaining insights
-            ProcessedUsageStats todayStatsLive = UsageStatsHelper.getProcessedUsageStats(this, UsageStatsHelper.getStartOfDayInMillis(), System.currentTimeMillis()).get(packageName);
-            if (todayStatsLive == null) todayStatsLive = new ProcessedUsageStats();
+            ProcessedUsageStats todayStatsLive = todayStatsPass1;
 
             int usageStreak = 0;
-            for (int i = allUsageData.size() - 1; i >= 0; i--) {
-                if (allUsageData.get(i) > TimeUnit.SECONDS.toMillis(30)) { usageStreak++; } else { break; }
+            for (int i = newAllUsageData.size() - 1; i >= 0; i--) {
+                if (newAllUsageData.get(i) > TimeUnit.SECONDS.toMillis(30)) { usageStreak++; } else { break; }
             }
 
             long weekdayTotalUsage = 0, weekendTotalUsage = 0;
             int weekdayCount = 0, weekendCount = 0;
             Calendar cal = Calendar.getInstance();
-            for (int i = 0; i < allUsageData.size(); i++) {
+            for (int i = 0; i < newAllUsageData.size(); i++) {
                 cal.setTimeInMillis(System.currentTimeMillis());
-                cal.add(Calendar.DAY_OF_YEAR, -(allUsageData.size() - 1 - i));
+                cal.add(Calendar.DAY_OF_YEAR, -(newAllUsageData.size() - 1 - i));
                 int dayOfWeek = cal.get(Calendar.DAY_OF_WEEK);
                 if (dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY) {
-                    weekendTotalUsage += allUsageData.get(i);
+                    weekendTotalUsage += newAllUsageData.get(i);
                     weekendCount++;
                 } else {
-                    weekdayTotalUsage += allUsageData.get(i);
+                    weekdayTotalUsage += newAllUsageData.get(i);
                     weekdayCount++;
                 }
             }
@@ -303,9 +296,9 @@ public class AppDetailActivity extends AppCompatActivity {
             String forecastSubtitle = "";
             Calendar now = Calendar.getInstance();
             int hour = now.get(Calendar.HOUR_OF_DAY);
-            if (hour >= 10) {
+            if (hour >= 10 && !newAllUsageData.isEmpty()) {
                 double dayPercentagePassed = (hour * 60.0 + now.get(Calendar.MINUTE)) / (24.0 * 60.0);
-                long todayUsageFromHistory = allUsageData.get(allUsageData.size()-1); // Use usage from allUsageData for consistency
+                long todayUsageFromHistory = newAllUsageData.get(newAllUsageData.size() - 1);
                 if (todayUsageFromHistory > 0) {
                     usageForecast = (long) (todayUsageFromHistory / dayPercentagePassed);
                     forecastValue = "~" + UsageStatsHelper.formatTime(usageForecast);
@@ -351,6 +344,10 @@ public class AppDetailActivity extends AppCompatActivity {
 
             // FINAL UI UPDATE
             handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                allUsageData.clear();
+                allUsageData.addAll(newAllUsageData);
+
                 // Update Overview cards
                 ((TextView) findViewById(R.id.tvWeeklyAvg)).setText(UsageStatsHelper.formatTime(finalWeeklyAvg) + "/day");
                 ((TextView) findViewById(R.id.tvBusiestDay)).setText(finalBusiestDay);
@@ -369,9 +366,8 @@ public class AppDetailActivity extends AppCompatActivity {
                 updateDailyTrendCard(finalTodayUsageForTrend, finalYesterdayUsage);
                 updateWeeklyTrendCard(finalThisWeekTotal, finalLastWeekTotal);
                 // Update Deeper Insights carousel with the full, real data
-                // We get the rank and total apps from the previous post, but we can recalculate it here
-                // to ensure consistency if the cache was updated.
                 AppUsageCache.getInstance().getFilteredList(this, finalList -> {
+                    if (isFinishing() || isDestroyed()) return;
                     int finalRank = -1;
                     for (int i = 0; i < finalList.size(); i++) {
                         if (finalList.get(i).getPkg().equals(packageName)) {
@@ -399,6 +395,13 @@ public class AppDetailActivity extends AppCompatActivity {
                 displayChart(7);
             });
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        handler.removeCallbacksAndMessages(null);
+        executorService.shutdownNow();
     }
 
     private void updateWeeklyTrendCard(long thisWeekTotal, long lastWeekTotal) {
